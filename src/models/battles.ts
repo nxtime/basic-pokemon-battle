@@ -5,6 +5,8 @@ import { Column } from "./utils/decorators/column";
 import { OneOf } from "./utils/decorators/relations";
 
 export class BattlesModel extends Model {
+  static tableName = "battles";
+
   @OneOf("player")
   @Column({ type: "string", required: true })
   player1: PlayersModel;
