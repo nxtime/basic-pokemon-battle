@@ -6,21 +6,29 @@ function OneOf(model: TModels) {
     const instanceKey = `_${propertyKey}`;
 
     const getter = function (this: any) {
-      return repositories[model].findById(this[instanceKey], true);
+      // Return the Model object fetched via repository
+      // `this[instanceKey]` holds the ID string.
+      const id = this[instanceKey];
+      if (!id) return undefined;
+      return repositories[model].findById(id, true);
     };
 
     const setter = function (this: any, value: any) {
+      // `value` is expected to be an ID string.
+      // Verify if it exists.
       if (repositories[model].findById(value) === undefined) {
         this["errors"] += `${propertyKey} must be a valid ${model},\n`;
         return;
       }
 
-      Object.defineProperty(this, instanceKey, {
-        value,
-        writable: true,
-        enumerable: true,
-        configurable: true
-      });
+      // Store the ID in the backing field.
+      // Note: `Object.defineProperty` on `this` (instance) might shadow the prototype getter/setter
+      // if we are not careful.
+      // But here we are assigning to `instanceKey` which is `_propertyKey`.
+      // The getter/setter wraps `propertyKey`.
+      // We should just set the backing field.
+
+      this[instanceKey] = value;
     };
 
     Object.defineProperty(target, propertyKey, {
@@ -50,12 +58,7 @@ function ManyOf(model: TModels) {
         return;
       }
 
-      Object.defineProperty(this, instanceKey, {
-        value,
-        writable: true,
-        enumerable: true,
-        configurable: true
-      });
+      this[instanceKey] = value;
     };
 
     Object.defineProperty(target, propertyKey, {

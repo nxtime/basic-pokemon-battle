@@ -1,20 +1,41 @@
 import ModelInstance, { models } from "../models/instance";
 import Model from "../models";
+import Database from "../database";
 
-class Repository {
-  db: Model[] = [];
-  model: keyof typeof models;
+type ModelNames = keyof typeof models;
 
-  constructor(model: keyof typeof models) {
+class Repository<T extends Model> {
+  db: Database;
+  model: ModelNames;
+  tableName: string;
+
+  constructor(model: ModelNames) {
     this.model = model;
+    this.db = Database.getInstance();
+
+    const ModelClass = models[model];
+    // @ts-ignore
+    this.tableName = ModelClass.tableName;
+    if (!this.tableName) {
+        throw new Error(`Model ${String(model)} does not have a tableName defined.`);
+    }
   }
 
-  findById(id: string, getModel = false) {
-    const item = this.db.find((item) => item.id === id);
+  findById(id: string, getModel = false): T | ReturnType<T["getAll"]> | undefined {
+    const query = this.db.getDb().query(`SELECT * FROM ${this.tableName} WHERE id = $id`);
+    const result = query.get({ $id: id }) as any;
 
-    if (getModel) return item;
+    if (!result) return undefined;
 
-    return item?.getAll;
+    // Always hydrate to ensure we have a valid Model instance to call getters/getAll on
+    const instance = this.hydrate(result);
+
+    if (getModel) {
+        return instance;
+    }
+
+    // Return the DTO
+    return instance.getAll;
   }
 
   findAll({
@@ -28,91 +49,161 @@ class Repository {
     offset?: number;
     order?: { [key: string]: "ASC" | "DESC" };
   },
-    getModel = false) {
-    let items = this.db;
+    getModel = false): (T | ReturnType<T["getAll"]>)[] {
+
+    let sql = `SELECT * FROM ${this.tableName}`;
+    const params: any = {};
+    const conditions: string[] = [];
 
     if (where) {
-      items = items.filter((item) => {
-        let isValid = true;
-
         Object.keys(where).forEach((key) => {
-          switch (key) {
-            case "includes": {
-              if (!where["includes"].includes(item.id)) isValid = false;
-              break;
+          if (key === "includes") {
+            const ids = (where as any)["includes"];
+            if (Array.isArray(ids) && ids.length > 0) {
+                 const placeholders = ids.map((_, i) => `$inc${i}`).join(", ");
+                 conditions.push(`id IN (${placeholders})`);
+                 ids.forEach((val, i) => {
+                     params[`$inc${i}`] = val;
+                 });
+            } else {
+                conditions.push("1 = 0");
             }
-            default: {
-              if ((item as any)[key] !== (where as any)[key]) isValid = false;
-              break;
-            }
+
+          } else {
+              conditions.push(`${key} = $${key}`);
+              params[`$${key}`] = (where as any)[key];
           }
         });
-
-        return isValid;
-      });
     }
 
-    if (limit) {
-      items = items.slice(0, limit);
-    }
-
-    if (offset) {
-      items = items.slice(offset);
+    if (conditions.length > 0) {
+        sql += " WHERE " + conditions.join(" AND ");
     }
 
     if (order) {
-      items = items.sort((a, b) => {
-        const key = Object.keys(order)[0];
-        const orderType = order[key];
-        const aValue = (a as any)[key];
-        const bValue = (b as any)[key];
-
-        if (orderType === "ASC") {
-          if (aValue > bValue) return 1;
-          if (aValue < bValue) return -1;
-          return 0;
-        }
-
-        if (orderType === "DESC") {
-          if (aValue > bValue) return -1;
-          if (aValue < bValue) return 1;
-          return 0;
-        }
-
-        return 0;
-      });
+        const orderClauses = Object.keys(order).map(key => {
+            return `${key} ${(order as any)[key]}`;
+        });
+        sql += " ORDER BY " + orderClauses.join(", ");
     }
 
-    if (getModel) return items;
+    if (limit) {
+        sql += ` LIMIT $limit`;
+        params[`$limit`] = limit;
+    }
 
-    return items.map((item) => item.getAll);
+    if (offset) {
+        sql += ` OFFSET $offset`;
+        params[`$offset`] = offset;
+    }
 
+    const query = this.db.getDb().query(sql);
+    const results = query.all(params) as any[];
+
+    // Hydrate all
+    const instances = results.map(r => this.hydrate(r));
+
+    if (getModel) {
+        return instances;
+    }
+
+    return instances.map(i => i.getAll);
   }
 
-  create(item: { [key: string]: any }) {
+  create(item: Partial<T>): void {
     const instance = new ModelInstance();
-    const modelInstance = instance.getInstance<any>(models[this.model]);
+    const modelInstance = instance.getInstance<T>(models[this.model] as any);
 
-    modelInstance.create = item;
+    modelInstance.create = item as any;
+
     if (modelInstance.errors !== "") throw new Error(modelInstance.errors);
 
-    this.db.push(modelInstance);
+    const ModelClass = models[this.model];
+    // @ts-ignore
+    const columns = ModelClass.columns;
+
+    const insertData: any = {};
+    columns.forEach((col: any) => {
+        let val = (modelInstance as any)[col.name];
+
+        if (typeof val === 'object' && val !== null && 'id' in val) {
+             val = val.id;
+        } else if (val === undefined || val === null) {
+             const backingField = `_${col.name}`;
+             if ((modelInstance as any)[backingField] !== undefined) {
+                 val = (modelInstance as any)[backingField];
+             }
+        }
+
+        insertData[`$${col.name}`] = val;
+    });
+
+    const colNames = columns.map((c: any) => c.name).join(", ");
+    const placeholders = columns.map((c: any) => `$${c.name}`).join(", ");
+
+    const sql = `INSERT INTO ${this.tableName} (${colNames}) VALUES (${placeholders})`;
+    this.db.getDb().run(sql, insertData);
   }
 
-  update(id: string, item: { [key: string]: any }) {
-    const modelInstance = this.db.find((model) => model.id === id);
+  update(id: string, item: Partial<T>): void {
+    // We need the model instance to call edit()
+    // findById with getModel=true
+    const current = this.findById(id, true) as T | undefined;
+    if (!current) return;
 
-    if (!modelInstance) return;
+    const error = current.edit(item as any);
 
-    modelInstance.edit(item);
+    if (current.errors) {
+        return;
+    }
+
+    const ModelClass = models[this.model];
+    // @ts-ignore
+    const columns = ModelClass.columns;
+
+    const setClauses: string[] = [];
+    const params: any = { $id: id };
+
+    columns.forEach((col: any) => {
+        if (col.name === 'id') return;
+
+        let val = (current as any)[col.name];
+
+        if (typeof val === 'object' && val !== null && 'id' in val) {
+             val = val.id;
+        } else if (val === undefined || val === null) {
+             const backingField = `_${col.name}`;
+             if ((current as any)[backingField] !== undefined) {
+                 val = (current as any)[backingField];
+             }
+        }
+
+        setClauses.push(`${col.name} = $${col.name}`);
+        params[`$${col.name}`] = val;
+    });
+
+    const sql = `UPDATE ${this.tableName} SET ${setClauses.join(", ")} WHERE id = $id`;
+    this.db.getDb().run(sql, params);
   }
 
-  delete(id: string) {
-    const index = this.db.findIndex((model) => model.id === id);
+  delete(id: string): void {
+    const sql = `DELETE FROM ${this.tableName} WHERE id = $id`;
+    this.db.getDb().run(sql, { $id: id });
+  }
 
-    if (index === -1) return;
+  private hydrate(data: any): T {
+    const instance = new ModelInstance();
+    const modelInstance = instance.getInstance<T>(models[this.model] as any);
 
-    this.db.splice(index, 1);
+    Object.keys(data).forEach(key => {
+        try {
+            (modelInstance as any)[key] = data[key];
+        } catch (e) {
+            console.error(`Error hydrating key ${key} for model ${String(this.model)}`, e);
+        }
+    });
+
+    return modelInstance;
   }
 }
 

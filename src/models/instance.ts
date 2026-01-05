@@ -11,6 +11,13 @@ export const models = {
 
 export type TModels = keyof typeof models;
 
+// Map types to classes
+type ModelMap = {
+  pokemon: PokemonsModel;
+  player: PlayersModel;
+  battle: BattlesModel;
+};
+
 class ModelInstance {
   private modelClasses: Map<string, new () => Model> = new Map();
 
@@ -22,6 +29,7 @@ class ModelInstance {
     }
 
     const ModelClass = this.modelClasses.get(modelName)!;
+    // @ts-ignore
     const modelInstance = new ModelClass();
 
     return modelInstance as T;

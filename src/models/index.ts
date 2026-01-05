@@ -1,7 +1,7 @@
-import { Column } from "./utils/decorators/column";
+import { Column, ColumnDefinition } from "./utils/decorators/column";
 import { generateUUID } from "./utils/generators";
 
-type ModelDefault = "create" | "edit" | "getAll" | "select" | "errors";
+export type ModelDefault = "create" | "edit" | "getAll" | "select" | "errors" | "tableName" | "columns";
 
 type JoinWithSpace<T extends string, U extends string> = `${T} ${U}`;
 
@@ -14,56 +14,74 @@ type PossibleKeys<T> = T extends keyof OmitModelDefault<T>
   : never;
 
 class Model {
+  static tableName: string;
+  static columns: ColumnDefinition[];
+
   errors: string = "";
   constructor() { }
 
   @Column({ type: "string", required: true })
   id: string;
 
-  get getAll() {
-    return {
-      id: this.id
-    }
-  }
-  // type TSelectTemplate = `${keyof Partial<Omit<typeof this, ModelDefault>>}`;
+  get getAll(): Record<string, any> {
+    // Dynamic implementation using metadata
+    const constructor = this.constructor as typeof Model;
+    const columns = constructor.columns || [];
 
-  // select<K extends Omit<Model, ModelDefault>>(item: { [Key in keyof Omit<K, ModelDefault>]: any } | string) {
+    // If no columns defined (e.g. base model not extended properly?), fallback to id
+    if (columns.length === 0) {
+         return { id: this.id };
+    }
+
+    const result: Record<string, any> = {};
+    columns.forEach(col => {
+        // Access property to ensure getters are invoked (if any)
+        result[col.name] = (this as any)[col.name];
+    });
+
+    return result;
+  }
+
   select(item: { [Key in keyof Partial<OmitModelDefault<typeof this>>]: boolean } | PossibleKeys<typeof this>) {
-    console.log("Got here: ", item);
     if (!item) return this.getAll;
 
     if (typeof item === "string") {
       const items = item.split(" ");
 
       if (items.length === 1) return {
-        [item]: (this as { [key: string]: any })[item]
+        [item]: (this as any)[item]
       };
 
-      return items.map((item) => (this as { [key: string]: any })[item]);
+      return items.map((key) => (this as any)[key]);
     }
 
     return Object.keys(item).reduce((acc, key) => {
-      (acc as any)[key] = (this as { [key: string]: any })[key];
+      // @ts-ignore
+      acc[key] = (this as any)[key];
       return acc;
-    });
+    }, {} as Record<string, any>);
   }
 
-  set create(item: { [key: string]: any }) {
+  set create(item: Partial<this>) {
     this.id = generateUUID();
 
-    Object.keys(this.getAll).forEach((key) => {
-      if (key === "id") return;
-      (this as { [key: string]: any })[key] = item[key];
+    Object.keys(item).forEach((key) => {
+       if (key === "id") return;
+
+       if (key in this) {
+          (this as any)[key] = (item as any)[key];
+       }
     });
   }
 
-  edit(item: { [key: string]: any }) {
+  edit(item: Partial<this>) {
     Object.entries(item).forEach(([key, value]) => {
-      if (!Object.hasOwnProperty.call(this, key)) return;
-      (this as { [key: string]: any })[key] = value;
+      if (key in this) {
+          (this as any)[key] = value;
+      }
     });
 
-    return this?.errors ?? `${Object.keys(item).join(", ") ?? "item"} was successfully updated`;
+    return this.errors ? this.errors : `${Object.keys(item).join(", ") ?? "item"} was successfully updated`;
   }
 }
 

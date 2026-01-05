@@ -3,6 +3,8 @@ import { Column } from "./utils/decorators/column";
 import { MaxValue } from "./utils/decorators/max";
 
 export class PokemonsModel extends Model {
+  static tableName = "pokemons";
+
   @Column({ type: "string", required: true })
   name: string;
 
@@ -43,24 +45,4 @@ export class PokemonsModel extends Model {
 
   @Column({ type: "number" })
   nextLevelExperience: number;
-
-  get getAll() {
-    return {
-      id: this.id,
-      name: this.name,
-      type: this.type,
-      level: this.level,
-      maxHP: this.maxHP,
-      currentHP: this.currentHP,
-      attack: this.attack,
-      defense: this.defense,
-      specialAttack: this.specialAttack,
-      specialDefense: this.specialDefense,
-      speed: this.speed,
-      experience: this.experience,
-      requiredExperience: this.requiredExperience,
-      nextLevelExperience: this.nextLevelExperience
-    }
-  }
-
 }
